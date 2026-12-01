@@ -6,20 +6,20 @@
   },
   "metadata": {
     "description": "Publish HTML and Markdown to end-to-end encrypted links, then read and reply to comments on them.",
-    "version": "0.12.3"
+    "version": "0.13.0"
   },
   "plugins": [
     {
       "name": "madal",
       "source": "./",
       "description": "Publish HTML and Markdown to end-to-end encrypted links, then read and reply to comments on them.",
-      "version": "0.12.3"
+      "version": "0.13.0"
     },
     {
       "name": "madal-desktop",
       "source": "./desktop",
       "description": "madal for Claude Desktop: publish HTML and Markdown to end-to-end encrypted links, then read and reply to comments on them.",
-      "version": "0.12.3"
+      "version": "0.13.0"
     }
   ]
 }
