@@ -1714,3 +1714,195 @@ Blog mode, workspaces, live updates, remote MCP, the verifier extension, paid pl
   marked legacy along with the real ones. Key transparency would close the first; the others
   shrink as owners backfill.
 - Public-tier OG cards are text only (title and description). Image cards come later.
+
+## Drops
+
+A drop is a one-off encrypted text or file share, after Bitwarden Send: the
+sender sends some text (or a file), the named reader opens it, and the drop is
+purged. It is a server, store, CLI, SDK and MCP feature, with a browser reader
+at `/drop/<id>`.
+
+- **Shape.** A drop is an artifact with `kind: "drop"` and exactly one version.
+  Its tier is `private` by default (the people it was sent to) and `link` only on
+  opt-in (anyone with the link). It takes no comments, folders, invites beyond
+  recipients, or later versions (refused with 400). It isn't listed with pages;
+  the sender lists drops with `GET /api/drops`. Sending needs a verified account,
+  as for any page.
+- **Content.** The sealed content has `type: "text"` and its text in `text`.
+  Text is never rendered. The envelope is the same as a page's (`MDL2`), so the
+  password path is unchanged.
+- **Private by default.** A private drop has no link token. It is sent to named
+  people: each is granted the drop's key, wrapped to their own key, and opens it
+  signed in with that email. Each recipient's keys are checked before anything
+  is sent: a key that changed needs the sender's confirmation, and a key that
+  isn't signed when it should be is refused. The drop's name is sealed with the
+  drop key (`enc_title`), so the server never sees it.
+- **Recipient grants.** Only the sender can grant a private drop, and only a view
+  grant to a user. The grant is allowed until the one version is sent, or for an
+  invitee whose invite the sender already made.
+- **Link opt-in.** A `link` drop is opened by anyone holding its key and link
+  token, carried in the URL fragment. It takes no grants but its sender's own.
+  Its version can't be uploaded until its link token is set, so its text can't
+  be read without the link.
+- **What the id alone shows.** The drop's id is in the URL, so it can reach logs
+  and synced history. Without its link token, a request for a link drop returns
+  no sender, and none of its settings (opens, limits, expiry, disabled, password
+  requirement). The sender, and a reader holding the link token or a grant, get
+  them.
+- **Viewer refusals.** A signed-in account the server won't open a private drop
+  for sees "This drop isn't for you". A missing drop answers the same 404, so the
+  page can't tell them apart. The viewer never shows the sender or recipient of a
+  drop the account isn't on.
+- **One timer.** `expires_at` ("Ends in") stops it opening: 410 afterwards.
+  The server derives `delete_at`, the purge time, as `expires_at` + 24 hours, on
+  create and on every edit that moves the expiry (the drop's TTL'd rows follow
+  it). A client that sends `delete_at` is refused with a 400 that says so. The
+  record and ciphertext are removed by a sweep run from requests or a ticker, by
+  a TTL index on the record, or on the first request after `delete_at`,
+  whichever comes first. A link drop ends within 7 days of its creation
+  (default 1 day); a drop sent to named people within 31 days (default 7).
+- **Disabled.** A disabled drop reads as 404 to everyone but its sender, who can
+  still reach it to re-enable it.
+- **Purged drops.** The storage bucket keeps deleted objects for up to 7 days (soft delete), so a purged drop's ciphertext stays recoverable by operators for that long; its keys are gone, so it stays encrypted.
+- **Password and verifier.** The envelope password is unchanged: PBKDF2, then
+  HKDF into the encryption key `ek`. A drop also has an access verifier,
+  `HKDF-SHA256(ek, info="madal/v1/drop/access")`. The sender creates the drop with
+  the SHA-256 of the verifier. The server keeps only that hash. A reader sends the
+  verifier in a header with its blob fetch, and the server checks it with a
+  constant-time compare.
+- **Only the server checks a drop's password.** A password drop's version
+  `commit` and `sig` (signed versions) are derived from `ek`, so they would let
+  anyone with the link test passwords offline. The server withholds them unless
+  the version read carries a verifier, which it checks with the same tries,
+  backoff and limits as a blob fetch (no open is counted); the sender gets them
+  as is. Readers send the verifier on that read: a 401 is a wrong password. So
+  guesses at a drop's password are rate-limited. A page password is not: a page
+  serves its blob and, since signed versions (#183), its commitment to anyone
+  with the link, so either can test guesses offline.
+- **Opens are counted last.** A request is checked for its link token, then its
+  verifier, and only then is the open counted against `max_opens`. A refused
+  request (no token, wrong token, no or wrong verifier) doesn't count.
+- **Limits on guessing.** Every verifier attempt counts, right or wrong, and
+  attempts are rate-limited per drop and per client address. Past the limit an
+  attempt is refused, even with the right verifier. Repeated wrong verifiers
+  also back off, and a right one resets the count. A store error refuses the try.
+  The exact limits are in the server code, not here.
+- **hide_owner.** With `hide_owner`, a non-owner's record of the drop has no owner
+  UID, org owner or sharer name or email.
+- **Open limits.** Every drop has one, from 1 to 100 opens. Omitted, a link drop
+  allows 1 open and a drop sent to named people allows 10. Zero is refused, not
+  read as no limit.
+- **CLI.** `madal drop [file|-|--text S] [--password(-stdin)] [--max-opens N]
+  [--expires D] [--hide-email]`; `madal drop list`, `edit <id>`,
+  `disable|enable <id>`, `delete <id>`, and `receive <link> [-o path]`, which
+  prints the text to stdout by default. A drop can't be `--expires never`.
+- **Live drops.** An account has a cap on how many drops it holds live. Creating
+  one past the cap is refused until one expires or is deleted.
+- **Banned owner.** A banned owner's drops read as gone (404) to everyone.
+  Unbanning restores them: nothing is written to them.
+- **One 404.** A missing, disabled, purged or banned drop all answer 404
+  `no such artifact`, so a probe can't tell them apart. Expired drops answer 410.
+- **Expiry must be in the future.** `expires_at` in the past is refused (400), on
+  create and on edit. An edit must send `expires_at`; null is refused.
+- **Owner grant.** A drop takes its sender's own user key, so the sender can copy
+  the link from another machine. The CLI writes it after upload, when the account
+  has sharing keys; without keys the result says so. Any other grant on a drop is
+  refused, except the recipient grants above.
+- **Password.** The minimum length is checked where the password is typed: 10
+  characters in the CLI, 12 in the browser. The server only sees the verifier, so
+  it can't enforce this.
+- **Text on the command line.** `--text` puts the text in shell history and `ps`.
+  Prefer a file or `-` for stdin.
+- **Receiving.** On a terminal, `madal drop receive` strips control bytes (C0, C1,
+  DEL, and invalid UTF-8) but keeps newline and tab, so the text can't drive the
+  reader's terminal. `--raw` prints them as they are. `-o` writes bytes as they are.
+
+### Known trade-offs
+
+- **Lockout.** Every verifier try counts against the drop, so a link holder can
+  burn the tries and lock out the real reader for a while. Letting a right
+  verifier through while blocking wrong ones would let guesses through too, so
+  this is accepted.
+- **Signed URL.** A blob's signed URL stays valid for a short time after the drop
+  is disabled or purged.
+- **Offline guessing.** Whoever holds the link and can also read storage (an
+  operator, or a breach) can test passwords offline against the blob's GCM tag.
+  With the link alone, anyone can do that for a password page.
+- **Open counted early.** An open is counted before the blob arrives, so a dropped
+  connection still uses it. This is Send-like behaviour.
+- **Scanners.** The token is in the fragment and a header, so scanners that fetch
+  the bare URL can't burn an open. The browser viewer must not fetch the blob
+  until the reader clicks Open.
+
+### Drops and signed versions
+
+A drop's one version is signed by its sender like any version (see "Signed
+versions"), text or file. Drops are newer than signing, so there is no legacy:
+the reader refuses a drop that is unsigned or doesn't verify, instead of showing
+it with a note, and the sender's machine never backfills or marks one. The
+signature names its signer, so the server sends it where it sends the sender:
+to the sender and to a recipient (a grant, or the link token), and not with an
+id alone. A drop that hides its sender sends it to the sender only, so its
+recipient can't check it; that is the trade for hiding the sender.
+
+A drop's signer must be its sender: a reader refuses one whose `signer_uid`
+isn't its `owner_uid`, and names the sender from the signer's verified key
+record (pin or user-keys email), never from the server's `shared_by_email`.
+A recipient who hasn't pinned the sender gets the sender's S key from the
+server (trust on first use, from "Signed versions"), so on first contact a
+malicious server can still forge a drop.
+
+### Client address
+
+Per-IP limits use the client address from a trusted proxy's forwarded header, and
+a forged leftmost entry can't reset them. The proxy ranges that are trusted are
+set by the server's configuration.
+
+### File drops
+
+A file drop is a drop whose content is a file. It keeps every text-drop rule
+above: one version, link token, verifier, purge and expiry, and the open count.
+
+- **Format (MDF1).** The file is sealed in 64 KiB chunks under the drop's `ek`
+  (`internal/envelope/mdf1.go`). The stream starts with the magic `MDD1` (not
+  `MDF1`, which is the folder-tag blob magic, so the two can't be confused), then
+  a prefix, then
+  frames each carrying a final flag, a length and ciphertext. The first frame
+  seals a small JSON header with the file's name, type and size. Each frame's
+  nonce and associated data bind its position, the drop's id and version, and its
+  final flag, so a chunk moved, repeated, reordered, re-flagged, or sealed for
+  another id or version fails to verify. The blob format is 3; a reader declares
+  it, and an older reader is refused.
+- **Limits.** A file is capped before sealing, and the stored (sealed) size is
+  capped too. An account's live file drops together hold at most a fixed amount
+  of stored bytes. The numbers are in the server and envelope code.
+- **Upload.** The sender reserves the blob's size against the quota and is told
+  how to send it. With signed storage that is a signed PUT with its length and
+  disposition pinned, and the sender then finishes the upload. Without it, the
+  sender PUTs through the server, which takes at most 31 MiB (Cloud Run caps
+  request bodies at 32 MiB); a larger file is refused before anything is
+  reserved. Either way the stored size must equal the reservation. Anything else
+  is deleted, the reservation is released, and no version is recorded. An
+  unfinished upload's reservation counts for an hour, then the sweep purges it
+  with its stored object.
+- **One version, text route refused.** A file drop is recorded once, by the
+  upload. The text route refuses a file drop, so it can't carry text.
+- **Receive.** `madal drop receive <link> [-o path] [--force]` streams the blob,
+  verifies every chunk, and writes a temp file that is renamed to its target only
+  after the whole stream verifies. An existing file is replaced only with
+  `--force`. Without `-o` the file keeps its own name, sanitised: no directory
+  parts, no control characters, no leading dots, a bounded length.
+- **Browser.** `web/app/mdf1.js` seals and opens the same stream with WebCrypto
+  AES-GCM. It verifies the whole blob before returning the content, so it holds
+  the blob in memory: the size cap is the ceiling. Both sides are checked against
+  the same test vectors.
+
+### SDK, MCP and agent guidance
+
+- **SDK.** `sdk.Client` has `Drop`, `ReceiveDrop`, `Drops`, `EditDrop`,
+  `DisableDrop`, `EnableDrop` and `DeleteDrop`. `Drop` defaults the purge to 7 days.
+- **MCP.** The `drop` tool takes `action`: `create`, `receive`, `list`, `disable`,
+  `enable`, `delete`. A password is asked of the user directly, never passed as an
+  argument. Receive returns the text with a note that it is what the sender wrote.
+- **Agent guidance.** `skill/SKILL.md` says when a drop fits better than a page, and
+  to keep secrets out of transcripts.
