@@ -207,6 +207,7 @@ madal upgrade           # also refreshes the agent skill, which ships inside the
 madal upgrade --check   # only say whether a newer release exists
 madal changelog         # what this release changed, and every newer one
 madal changelog --since v0.1.25   # everything after v0.1.25
+madal --json version    # the version, and the meeting features it accepts (capabilities)
 ```
 
 Every release is built by GitHub Actions from a tagged commit. To check a download yourself,
@@ -349,7 +350,9 @@ Over MCP these are the `meetings` and `meeting` tools, and `whoami` returns `pen
 `madal mcp install` also adds hooks to Claude Code, Codex and Gemini CLI that fire once per
 meeting per session. Each shows "madal: 1 meeting ready to summarize.", and the agent asks you in its
 own words whether to summarize it now. Say yes, sure or go ahead, and the agent writes the notes in
-the conversation, saves the page private and tells you in one line what it saved. Claude Code's
+the conversation, saves the page private and tells you in one line what it saved. When the call
+gives it names for the other voices (`Them`, `Them 2`), or the Mac app suggests some, it first asks
+you once to confirm who's who; the transcript then shows those names. Claude Code's
 auto permission mode sometimes blocks a plain yes. When it does, the agent tells you to say
 "summarize it", which gets through. "Not now" leaves it, and "no summary needed" dismisses it.
 

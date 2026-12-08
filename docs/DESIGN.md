@@ -1601,6 +1601,70 @@ title's (0x80, then zeros). Status is `transcript_only`, `summarized` or `no_sum
   `<script type="application/json">` block, so a re-render starts from it rather than from HTML.
   The Notes and Transcript tabs are radio inputs and `:checked`, with no script, since the page's
   hash holds the link key.
+- Speaker names (#214, agreed 2026-12-07, revised 2026-12-08). The transcript keeps the Mac app's
+  labels (`You`, `Them`, `Them 2`, …; `speakerRE` is unchanged), and its JSON is unchanged from
+  before speaker names. Names come from two places:
+  - Speaker hints, the app's guesses from voices it remembers (#217), never go in the transcript
+    or the page, not even sealed: every kept version of a page stays readable to anyone who can
+    read it (see "Older versions"), so a guess in version 1 would reach everyone the summarized
+    page is later shared with. After a publish the app writes
+    `<madal folder>/speaker-hints/<page id>.json` on the Mac that recorded the call:
+    `{"meeting_id", "speaker_hints": {"Them 2": {"name", "confidence" 0-1, "level"
+    "confident"|"maybe"}}, "written_at"}`. madal on that Mac reads it in `madal get --json` and the
+    MCP `get` and returns `speaker_hints` with a `speaker_hints_note` saying they are local guesses
+    from the app, not in the page. It never renders, stores or uploads them. The file is checked
+    against the page's transcript: keys are labels the turns use, never `You`; names are 1-80
+    chars of plain text; a name is hinted for one label at most; it names this page; it is a
+    regular file of at most 64 KiB. A missing file means no hints; one that fails a check is left
+    out and never fails the get. A transcript that carries `speaker_hints` is refused at publish
+    like any unknown field. The app deletes the file with the meeting's capture, on Forget all,
+    and when Remember voices is turned off. madal only reads (and writes the confirmations file
+    below) on macOS, the only place the app runs.
+  - `speakers` on v2 notes: `{"Them 2": "Rohit", "Them 5": "Priya", "Them 6": "Priya"}`, the names
+    the user confirmed. Keys are labels the transcript uses (checked against it at render), never
+    `You`; several labels may share a name, which is how a voice the diarizer split is merged. The
+    transcript lines and the header show the name, with the label as a `title` hover hint;
+    unmapped labels render as before.
+  - `speakers` is stored in a second block, `<script type="application/json"
+    id="madal-meeting-speakers">{"speakers": {…}}</script>`, never in the `madal-meeting` block.
+    madal v0.13.2 and older find the `madal-meeting` block by its exact id and decode it strictly,
+    so a field there would make them fail on the page (`unknown field "speakers"`) when they
+    read, rename or summarize it. They ignore the second block: they read the page as before, and
+    a re-render by one drops the names (the labels show again) without failing. The web viewer
+    and `meeting.Extract` read the second block back into `notes.speakers`; a block that doesn't
+    parse or doesn't fit the transcript is left out. A page whose notes name no one has no second
+    block, so a meeting without names renders byte for byte as before
+    (`internal/meeting/testdata` holds pages rendered before the change).
+  - `madal --json version` prints `"capabilities"`: `"speaker_hints_local"` (get reads the app's
+    hints file), `"speakers"` and `"speaker_confirmations"`. A madal without the `version`
+    command exits non-zero, which means none. The app needs no version gate to publish: the
+    transcript it sends is unchanged.
+  - Compatibility rule for the page's data block: input is strict where it first comes in (the
+    app's transcript at publish, the agent's notes at summarize), but `meeting.Extract`, which
+    reads a published page back, ignores fields it doesn't know. A page can be written by a newer
+    madal than the one that summarizes, renames or reads it (a teammate's, or an agent's), and
+    that one must still work; what it keeps is checked as before, and its re-render writes only
+    the fields it knows. So adding an optional field to `Transcript`, `Notes` or `Page` breaks no
+    madal from this change on. For the madal releases before it, a new field goes in its own
+    block, as `speakers` does.
+  - The skill has the agent propose the map from the call (introductions, people addressed by
+    name) and any local hints, with the evidence or the hint's confidence, and ask the user once to
+    confirm or correct it. `maybe` hints are always asked about, unknown labels stay unmapped,
+    and nothing is asked when there is nothing to propose. Only confirmed names go in `speakers`.
+  - A summarize with a non-empty `speakers` on a Mac then writes
+    `<madal folder>/speaker-confirmations/<page id>.json` (`~/Library/Application Support/madal` on a
+    Mac, or `$MADAL_HOME`): `{"meeting_id", "speakers", "confirmed_at", "source": "agent"}`, names
+    only, folder 0700, file 0600, written to a temp file and renamed. A re-summarize rewrites it.
+    The Mac app consumes and deletes it, and treats a changed or removed label as a correction. A
+    folder that can't be written doesn't fail the summary: the summary's `warnings` say so (the
+    CLI prints them on stderr, the MCP reply carries them so the agent tells the user).
+  - Despite its folder name, the file is agent-proposed speakers, not proof the user confirmed
+    them: madal can't tell an agent that asked the user from one that didn't, or from one a call
+    talked into a name (anyone on a call can say "Rohit here"). `source` is always `agent`, and
+    `confirmed_at` is only when the summarize wrote it. So the Mac app must not learn a voice from
+    it alone: a person new to the app is confirmed by the user in the app itself before their
+    voice is learned. Later samples of a person the user already confirmed there are added
+    without asking, and corrections still apply. The file and field names stay, for the app.
 - Action items are comment threads, one per item, whose text starts with "Action item". The
   template gives each item `id="item-N" data-item="N"`. On a page whose sealed record says
   `kind: "meeting"`, and only there, the viewer injects a small script into the frame that reports
